@@ -9,6 +9,6 @@ datasources:
     version: 1
     editable: true
     jsonData:
-      path: '/resources'
+      path: 'http://192.168.3.37:3100/loki/api/v1/query_range'
     secureJsonData:
       apiKey: 'api-key'

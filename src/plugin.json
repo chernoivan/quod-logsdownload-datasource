@@ -3,15 +3,16 @@
   "type": "datasource",
   "name": "LogsDownload",
   "id": "quod-logsdownload-datasource",
-  "metrics": true,
+  "metrics": false,
+  "logs": true,
   "backend": true,
   "executable": "gpx_logs_download",
   "info": {
-    "description": "",
+    "description": "Datasource plugin to download and visualize logs from Loki",
     "author": {
       "name": "Quod"
     },
-    "keywords": ["datasource"],
+    "keywords": ["datasource", "logs", "loki"],
     "logos": {
       "small": "img/logo.svg",
       "large": "img/logo.svg"

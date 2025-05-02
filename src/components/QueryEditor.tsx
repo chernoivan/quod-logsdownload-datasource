@@ -1,37 +1,78 @@
-import React, { ChangeEvent } from 'react';
-import { InlineField, Input, Stack } from '@grafana/ui';
+import React, { ChangeEvent, useState } from 'react';
+import { InlineField, Input, Stack, Button, Alert } from '@grafana/ui';
 import { QueryEditorProps } from '@grafana/data';
 import { DataSource } from '../datasource';
 import { MyDataSourceOptions, MyQuery } from '../types';
 
 type Props = QueryEditorProps<DataSource, MyQuery, MyDataSourceOptions>;
 
-export function QueryEditor({ query, onChange, onRunQuery }: Props) {
+// interface DownloadLogsResponse {
+//   logs: string;  // Это пример того, что может содержать ответ
+// }
+
+export function QueryEditor({ query, datasource, onChange, onRunQuery, range }: Props) {
+  const [downloadInProgress, setDownloadInProgress] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const { queryText } = query;
+
   const onQueryTextChange = (event: ChangeEvent<HTMLInputElement>) => {
     onChange({ ...query, queryText: event.target.value });
   };
 
-  const onConstantChange = (event: ChangeEvent<HTMLInputElement>) => {
-    onChange({ ...query, constant: parseFloat(event.target.value) });
-    // executes the query
-    onRunQuery();
+  const handleDownloadLogs = async () => {
+    if (!range) {
+      setError('Failed to get time range');
+      return;
+    }
+  
+    if (!queryText || queryText.trim() === '') {
+      setError('Query text cannot be empty');
+      return;
+    }
+  
+    setDownloadInProgress(true);
+    setError(null);
+  
+    try {
+      const queryString = queryText.startsWith('{') && queryText.endsWith('}')
+        ? queryText
+        : `{filename="${queryText}", job="varlogs"}`;
+  
+        const response = await datasource.postResource<{ logs: string }>('query', {
+          queries: [
+            {
+              refId: 'A',
+              queryText: queryString,
+              timeRange: {
+                from: range.from.valueOf(),
+                to: range.to.valueOf(),
+              },
+            },
+          ],
+        });
+  
+      const logs = response.logs; // Ответ уже строка, объединение не требуется
+      const blob = new Blob([logs], { type: 'text/plain' });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'logs.txt';
+      link.click();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error('Error during log download', err);
+      setError(err instanceof Error ? err.message : 'Unknown error');
+    } finally {
+      setDownloadInProgress(false);
+    }
   };
-
-  const { queryText, constant } = query;
+  
+  
 
   return (
     <Stack gap={0}>
-      <InlineField label="Constant">
-        <Input
-          id="query-editor-constant"
-          onChange={onConstantChange}
-          value={constant}
-          width={8}
-          type="number"
-          step="0.1"
-        />
-      </InlineField>
-      <InlineField label="Query Text" labelWidth={16} tooltip="Not used yet">
+      <InlineField label="Query Text" labelWidth={16} tooltip="Enter a LogQL query">
         <Input
           id="query-editor-query-text"
           onChange={onQueryTextChange}
@@ -40,6 +81,16 @@ export function QueryEditor({ query, onChange, onRunQuery }: Props) {
           placeholder="Enter a query"
         />
       </InlineField>
+
+      <Button
+        variant="secondary"
+        onClick={handleDownloadLogs}
+        disabled={downloadInProgress}
+      >
+        {downloadInProgress ? 'Downloading...' : 'Download Logs'}
+      </Button>
+
+      {error && <Alert title="Error" severity="error">{error}</Alert>}
     </Stack>
   );
 }
