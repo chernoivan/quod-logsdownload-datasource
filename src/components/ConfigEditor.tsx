@@ -45,7 +45,7 @@ export function ConfigEditor(props: Props) {
 
   return (
     <>
-      <InlineField label="Path" labelWidth={14} interactive tooltip={'Json field returned to frontend'}>
+      <InlineField label="Path" labelWidth={14} interactive tooltip={'Loki URL in format http://URL:3100'}>
         <Input
           id="config-editor-path"
           onChange={onPathChange}

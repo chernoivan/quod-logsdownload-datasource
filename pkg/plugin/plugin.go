@@ -93,7 +93,7 @@ func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataReques
 			d.path = "http://" + d.path
 		}
 
-		lokiPath := "http://192.168.3.5:3100" // Update this with your Loki path
+		lokiPath := d.path // Update this with your Loki path
 
 		url := fmt.Sprintf("%s/loki/api/v1/query_range?query=%s&start=%d&end=%d", lokiPath, queryString, startTime, endTime)
 		httpReq, err := http.NewRequest("GET", url, nil)
@@ -160,7 +160,7 @@ func (d *Datasource) fetchAllLogs(queryText string, start, end int64) ([]string,
 
 	for {
 		url := fmt.Sprintf(
-			"http://192.168.3.5:3100/loki/api/v1/query_range?query=%s&start=%d&end=%d&limit=5000",
+			d.path+"/loki/api/v1/query_range?query=%s&start=%d&end=%d&limit=5000",
 			queryText, nextStart, end,
 		)
 		resp, err := d.httpClient.Get(url)
