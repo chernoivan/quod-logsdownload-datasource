@@ -6,10 +6,6 @@ import { MyDataSourceOptions, MyQuery } from '../types';
 
 type Props = QueryEditorProps<DataSource, MyQuery, MyDataSourceOptions>;
 
-// interface DownloadLogsResponse {
-//   logs: string;  // Это пример того, что может содержать ответ
-// }
-
 export function QueryEditor({ query, datasource, onChange, onRunQuery, range }: Props) {
   const [downloadInProgress, setDownloadInProgress] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,14 +48,13 @@ export function QueryEditor({ query, datasource, onChange, onRunQuery, range }: 
           ],
         });
   
-      const logs = response.logs; // Ответ уже строка, объединение не требуется
-
+      const logs = response.logs; 
       const filenameMatch = queryText.match(/filename="([^"]+)"/);
       const jobMatch = queryText.match(/job="([^"]+)"/);
 
       const filename = filenameMatch ? filenameMatch[1] : 'unknown';
       const job = jobMatch ? jobMatch[1] : 'unknown';
-      const date = new Date().toISOString().split('T')[0]; // Формат: YYYY-MM-DD
+      const date = new Date().toISOString().split('T')[0];
       const logFileName = `${job}_${filename}_${date}.log`;
 
       const blob = new Blob([logs], { type: 'text/plain' });

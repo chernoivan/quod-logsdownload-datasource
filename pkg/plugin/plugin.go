@@ -49,7 +49,7 @@ func NewDatasource(_ context.Context, settings backend.DataSourceInstanceSetting
 }
 
 func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
-	// Создаем объект response типа QueryDataResponse
+	// Create a response object of type QueryDataResponse
 	response := backend.NewQueryDataResponse()
 
 	for _, query := range req.Queries {
@@ -64,7 +64,7 @@ func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataReques
 			return nil, fmt.Errorf("queryText is required and cannot be empty")
 		}
 
-		// Далее разбиваем строку queryText на части
+		// Next we split the queryText string into parts
 		parsedQuery := make(map[string]string)
 		queryParts := strings.Split(queryText[1:len(queryText)-1], ",")
 		for _, part := range queryParts {
@@ -130,18 +130,15 @@ func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataReques
 
 		frame := data.NewFrame("logs")
 		logs := []string{}
-		filenames := []string{}
 
 		for _, result := range lokiResp.Data.Result {
 			for _, value := range result.Values {
 				fileName := result.Stream["filename"]
 				logs = append(logs, fileName+": "+value[1])
-				filenames = append(filenames, fileName)
 			}
 		}
 
 		frame.Fields = append(frame.Fields,
-			data.NewField("filename", nil, filenames),
 			data.NewField("log", nil, logs),
 		)
 
@@ -153,7 +150,7 @@ func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataReques
 	return response, nil
 }
 
-// fetchAllLogs загружает все логи без лимита
+// fetchAllLogs downloads all logs without limit
 func (d *Datasource) fetchAllLogs(queryText string, start, end int64) ([]string, error) {
 	var allLogs []string
 	var nextStart int64 = start
@@ -184,14 +181,14 @@ func (d *Datasource) fetchAllLogs(queryText string, start, end int64) ([]string,
 			return nil, fmt.Errorf("failed to unmarshal response: %w", err)
 		}
 
-		// Добавляем строки логов в общий массив
+		// Add log lines to the shared array
 		hasNewLogs := false
 		for _, result := range lokiResp.Data.Result {
 			for _, value := range result.Values {
 				allLogs = append(allLogs, value[1])
 				newStart, _ := strconv.ParseInt(value[0], 10, 64)
 
-				// Убедитесь, что nextStart обновляется
+				// Make sure nextStart is updated
 				if newStart > nextStart {
 					nextStart = newStart
 					hasNewLogs = true
@@ -199,7 +196,7 @@ func (d *Datasource) fetchAllLogs(queryText string, start, end int64) ([]string,
 			}
 		}
 
-		// Если данных больше нет или нет новых логов, выходим из цикла
+		// If there is no more data or no new logs, exit the loop
 		if !hasNewLogs || len(lokiResp.Data.Result) == 0 {
 			break
 		}
@@ -223,7 +220,7 @@ func (d *Datasource) CallResource(ctx context.Context, req *backend.CallResource
 	return sender.Send(response)
 }
 
-// handleDownloadLogs теперь использует fetchAllLogs для скачивания всех логов
+// handleDownloadLogs now uses fetchAllLogs to download all logs
 func (d *Datasource) handleDownloadLogs(req *backend.CallResourceRequest, sender backend.CallResourceResponseSender) error {
 	var requestData struct {
 		Queries []struct {
@@ -238,7 +235,7 @@ func (d *Datasource) handleDownloadLogs(req *backend.CallResourceRequest, sender
 
 	log.DefaultLogger.Debug("Received body", "body", string(req.Body))
 
-	// Разбираем тело запроса
+	// Parse the request body
 	if err := json.Unmarshal(req.Body, &requestData); err != nil {
 		log.DefaultLogger.Error("Failed to parse request body", "error", err)
 		response := &backend.CallResourceResponse{
