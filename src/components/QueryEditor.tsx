@@ -37,7 +37,7 @@ export function QueryEditor({ query, datasource, onChange, onRunQuery, range }: 
     try {
       const queryString = queryText.startsWith('{') && queryText.endsWith('}')
         ? queryText
-        : `{filename="${queryText}", job="varlogs"}`;
+        : `{filename="${queryText}", job="varloggs"}`;
   
         const response = await datasource.postResource<{ logs: string }>('query', {
           queries: [
@@ -53,11 +53,20 @@ export function QueryEditor({ query, datasource, onChange, onRunQuery, range }: 
         });
   
       const logs = response.logs; // Ответ уже строка, объединение не требуется
+
+      const filenameMatch = queryText.match(/filename="([^"]+)"/);
+      const jobMatch = queryText.match(/job="([^"]+)"/);
+
+      const filename = filenameMatch ? filenameMatch[1] : 'unknown';
+      const job = jobMatch ? jobMatch[1] : 'unknown';
+      const date = new Date().toISOString().split('T')[0]; // Формат: YYYY-MM-DD
+      const logFileName = `${job}_${filename}_${date}.log`;
+
       const blob = new Blob([logs], { type: 'text/plain' });
       const url = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'logs.txt';
+      link.download = logFileName;
       link.click();
       window.URL.revokeObjectURL(url);
     } catch (err) {
@@ -68,8 +77,6 @@ export function QueryEditor({ query, datasource, onChange, onRunQuery, range }: 
     }
   };
   
-  
-
   return (
     <Stack gap={0}>
       <InlineField label="Query Text" labelWidth={16} tooltip="Enter a LogQL query">
