@@ -1,6 +1,8 @@
 package plugin
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -49,7 +51,6 @@ func NewDatasource(_ context.Context, settings backend.DataSourceInstanceSetting
 }
 
 func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
-	// Create a response object of type QueryDataResponse
 	response := backend.NewQueryDataResponse()
 
 	for _, query := range req.Queries {
@@ -64,7 +65,6 @@ func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataReques
 			return nil, fmt.Errorf("queryText is required and cannot be empty")
 		}
 
-		// Next we split the queryText string into parts
 		parsedQuery := make(map[string]string)
 		queryParts := strings.Split(queryText[1:len(queryText)-1], ",")
 		for _, part := range queryParts {
@@ -93,8 +93,7 @@ func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataReques
 			d.path = "http://" + d.path
 		}
 
-		lokiPath := d.path // Update this with your Loki path
-
+		lokiPath := d.path
 		url := fmt.Sprintf("%s/loki/api/v1/query_range?query=%s&start=%d&end=%d", lokiPath, queryString, startTime, endTime)
 		httpReq, err := http.NewRequest("GET", url, nil)
 
@@ -128,22 +127,20 @@ func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataReques
 			return nil, fmt.Errorf("failed to unmarshal response: %w", err)
 		}
 
-		frame := data.NewFrame("logs")
-		logs := []string{}
-
+		fileLogs := make(map[string][]string)
 		for _, result := range lokiResp.Data.Result {
+			fileName := result.Stream["filename"]
 			for _, value := range result.Values {
-				fileName := result.Stream["filename"]
-				logs = append(logs, fileName+": "+value[1])
+				fileLogs[fileName] = append(fileLogs[fileName], value[1])
 			}
 		}
 
-		frame.Fields = append(frame.Fields,
-			data.NewField("log", nil, logs),
-		)
-
-		response.Responses[query.RefID] = backend.DataResponse{
-			Frames: []*data.Frame{frame},
+		for fileName, logs := range fileLogs {
+			frame := data.NewFrame(fileName)
+			frame.Fields = append(frame.Fields, data.NewField("log", nil, logs))
+			response.Responses[query.RefID] = backend.DataResponse{
+				Frames: []*data.Frame{frame},
+			}
 		}
 	}
 
@@ -211,6 +208,9 @@ func (d *Datasource) CallResource(ctx context.Context, req *backend.CallResource
 	if req.Path == "query" {
 		return d.handleDownloadLogs(req, sender)
 	}
+	if req.Path == "labels" || strings.HasPrefix(req.Path, "label/") {
+		return d.handleLabelRequest(req, sender)
+	}
 
 	log.DefaultLogger.Error("Unhandled resource path", "path", req.Path)
 	response := &backend.CallResourceResponse{
@@ -224,7 +224,6 @@ func (d *Datasource) CallResource(ctx context.Context, req *backend.CallResource
 func (d *Datasource) handleDownloadLogs(req *backend.CallResourceRequest, sender backend.CallResourceResponseSender) error {
 	var requestData struct {
 		Queries []struct {
-			RefID     string `json:"refId"`
 			QueryText string `json:"queryText"`
 			TimeRange struct {
 				From int64 `json:"from"`
@@ -233,47 +232,218 @@ func (d *Datasource) handleDownloadLogs(req *backend.CallResourceRequest, sender
 		} `json:"queries"`
 	}
 
-	log.DefaultLogger.Debug("Received body", "body", string(req.Body))
-
-	// Parse the request body
 	if err := json.Unmarshal(req.Body, &requestData); err != nil {
-		log.DefaultLogger.Error("Failed to parse request body", "error", err)
-		response := &backend.CallResourceResponse{
+		return sender.Send(&backend.CallResourceResponse{
 			Status: http.StatusBadRequest,
 			Body:   []byte(`{"error": "Invalid request body"}`),
-		}
-		return sender.Send(response)
+		})
 	}
 
-	if len(requestData.Queries) == 0 || requestData.Queries[0].QueryText == "" {
-		log.DefaultLogger.Error("QueryText is empty")
-		response := &backend.CallResourceResponse{
-			Status: http.StatusBadRequest,
-			Body:   []byte(`{"error": "queryText cannot be empty"}`),
-		}
-		return sender.Send(response)
-	}
+	query := requestData.Queries[0]
+	start := query.TimeRange.From * 1_000_000
+	end := query.TimeRange.To * 1_000_000
 
-	queryText := requestData.Queries[0].QueryText
-	start := requestData.Queries[0].TimeRange.From * 1000000
-	end := requestData.Queries[0].TimeRange.To * 1000000
-
-	logs, err := d.fetchAllLogs(queryText, start, end)
+	logsByFile, err := d.fetchLogsByFile(query.QueryText, start, end)
 	if err != nil {
-		log.DefaultLogger.Error("Failed to fetch logs", "error", err)
-		response := &backend.CallResourceResponse{
+		return sender.Send(&backend.CallResourceResponse{
 			Status: http.StatusInternalServerError,
 			Body:   []byte(fmt.Sprintf(`{"error": "Failed to fetch logs: %s"}`, err)),
-		}
-		return sender.Send(response)
+		})
 	}
 
-	logContent := strings.Join(logs, "\n")
+	zipBuffer := new(bytes.Buffer)
+	zipWriter := zip.NewWriter(zipBuffer)
+
+	for fileName, logs := range logsByFile {
+		file, err := zipWriter.Create(fileName + ".log")
+		if err != nil {
+			return fmt.Errorf("failed to create zip entry for %s: %w", fileName, err)
+		}
+		_, err = file.Write([]byte(strings.Join(logs, "\n")))
+		if err != nil {
+			return fmt.Errorf("failed to write logs to zip file: %w", err)
+		}
+	}
+
+	if err := zipWriter.Close(); err != nil {
+		return fmt.Errorf("failed to close zip writer: %w", err)
+	}
+
 	response := &backend.CallResourceResponse{
 		Status: http.StatusOK,
-		Body:   []byte(fmt.Sprintf(`{"logs": %q}`, logContent)),
+		Body:   zipBuffer.Bytes(),
 	}
 	return sender.Send(response)
+}
+
+func (d *Datasource) fetchLogsByFile(queryText string, start, end int64) (map[string][]string, error) {
+	logsByFile := make(map[string][]string)
+	var nextStart int64 = start
+
+	for {
+		// Формируем URL запроса
+		url := fmt.Sprintf(
+			d.path+"/loki/api/v1/query_range?query=%s&start=%d&end=%d&limit=5000&direction=forward",
+			queryText, nextStart, end,
+		)
+
+		// Логируем запрос
+		log.DefaultLogger.Info("Sending request to Loki",
+			"query", queryText,
+			"start", nextStart,
+			"end", end,
+			"url", url,
+		)
+
+		// Выполняем запрос
+		resp, err := d.httpClient.Get(url)
+		if err != nil {
+			log.DefaultLogger.Error("Failed to fetch logs", "error", err)
+			return nil, fmt.Errorf("failed to fetch logs: %w", err)
+		}
+		defer resp.Body.Close()
+
+		// Проверяем статус ответа
+		if resp.StatusCode != http.StatusOK {
+			body, _ := ioutil.ReadAll(resp.Body)
+			log.DefaultLogger.Error("Unexpected status code",
+				"status_code", resp.StatusCode,
+				"response_body", string(body),
+			)
+			return nil, fmt.Errorf("unexpected status code: %d, body: %s", resp.StatusCode, body)
+		}
+
+		// Читаем тело ответа
+		body, err := ioutil.ReadAll(resp.Body)
+		if err != nil {
+			log.DefaultLogger.Error("Failed to read response body", "error", err)
+			return nil, fmt.Errorf("failed to read response body: %w", err)
+		}
+
+		// Логируем тело ответа (для диагностики можно закомментировать после отладки)
+		log.DefaultLogger.Debug("Loki response body", "body", string(body))
+
+		// Парсим JSON ответа
+		var lokiResp LokiResponse
+		if err := json.Unmarshal(body, &lokiResp); err != nil {
+			log.DefaultLogger.Error("Failed to unmarshal response", "error", err)
+			return nil, fmt.Errorf("failed to unmarshal response: %w", err)
+		}
+
+		hasNewLogs := false
+		for _, result := range lokiResp.Data.Result {
+			fileName := result.Stream["filename"] // Имя файла
+			for _, value := range result.Values {
+				logsByFile[fileName] = append(logsByFile[fileName], value[1])
+				newStart, _ := strconv.ParseInt(value[0], 10, 64)
+
+				// Обновляем nextStart
+				if newStart >= nextStart {
+					nextStart = newStart + 1
+					hasNewLogs = true
+				}
+			}
+		}
+
+		// Логируем количество строк в ответе
+		log.DefaultLogger.Info("Processed response",
+			"result_count", len(lokiResp.Data.Result),
+			"next_start", nextStart,
+		)
+
+		// Условие завершения цикла
+		if !hasNewLogs || len(lokiResp.Data.Result) == 0 {
+			log.DefaultLogger.Info("No new logs or result empty, stopping", "hasNewLogs", hasNewLogs)
+			break
+		}
+	}
+
+	// Логируем общее количество обработанных строк
+	log.DefaultLogger.Info("Fetch completed", "total_files", len(logsByFile))
+	return logsByFile, nil
+}
+
+func (d *Datasource) handleLabelRequest(req *backend.CallResourceRequest, sender backend.CallResourceResponseSender) error {
+	switch req.Path {
+	case "labels":
+		return d.fetchLabels(sender)
+	default:
+		// например, путь label/filename/values
+		if strings.HasPrefix(req.Path, "label/") && strings.HasSuffix(req.Path, "/values") {
+			labelName := strings.TrimSuffix(strings.TrimPrefix(req.Path, "label/"), "/values")
+			return d.fetchLabelValues(labelName, sender)
+		}
+	}
+
+	response := &backend.CallResourceResponse{
+		Status: http.StatusNotFound,
+		Body:   []byte("Endpoint not found"),
+	}
+	return sender.Send(response)
+}
+
+func (d *Datasource) fetchLabels(sender backend.CallResourceResponseSender) error {
+	url := d.path + "/loki/api/v1/labels"
+	resp, err := d.httpClient.Get(url)
+	if err != nil {
+		return sender.Send(&backend.CallResourceResponse{
+			Status: http.StatusInternalServerError,
+			Body:   []byte(fmt.Sprintf(`{"error": "Failed to fetch labels: %s"}`, err)),
+		})
+	}
+	defer resp.Body.Close()
+
+	body, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return sender.Send(&backend.CallResourceResponse{
+			Status: http.StatusInternalServerError,
+			Body:   []byte(fmt.Sprintf(`{"error": "Failed to read labels response: %s"}`, err)),
+		})
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return sender.Send(&backend.CallResourceResponse{
+			Status: resp.StatusCode,
+			Body:   body,
+		})
+	}
+
+	return sender.Send(&backend.CallResourceResponse{
+		Status: http.StatusOK,
+		Body:   body,
+	})
+}
+
+func (d *Datasource) fetchLabelValues(label string, sender backend.CallResourceResponseSender) error {
+	url := fmt.Sprintf("%s/loki/api/v1/label/%s/values", d.path, label)
+	resp, err := d.httpClient.Get(url)
+	if err != nil {
+		return sender.Send(&backend.CallResourceResponse{
+			Status: http.StatusInternalServerError,
+			Body:   []byte(fmt.Sprintf(`{"error": "Failed to fetch label values: %s"}`, err)),
+		})
+	}
+	defer resp.Body.Close()
+
+	body, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return sender.Send(&backend.CallResourceResponse{
+			Status: http.StatusInternalServerError,
+			Body:   []byte(fmt.Sprintf(`{"error": "Failed to read label values response: %s"}`, err)),
+		})
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return sender.Send(&backend.CallResourceResponse{
+			Status: resp.StatusCode,
+			Body:   body,
+		})
+	}
+
+	return sender.Send(&backend.CallResourceResponse{
+		Status: http.StatusOK,
+		Body:   body,
+	})
 }
 
 func (d *Datasource) CheckHealth(ctx context.Context, req *backend.CheckHealthRequest) (*backend.CheckHealthResult, error) {
