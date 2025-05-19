@@ -178,13 +178,20 @@ func (d *Datasource) handleDownloadLogs(req *backend.CallResourceRequest, sender
 				From int64 `json:"from"`
 				To   int64 `json:"to"`
 			} `json:"timeRange"`
-		} `json:"queries"`
+		}
 	}
 
 	if err := json.Unmarshal(req.Body, &requestData); err != nil {
 		return sender.Send(&backend.CallResourceResponse{
 			Status: http.StatusBadRequest,
 			Body:   []byte(`{"error": "Invalid request body"}`),
+		})
+	}
+
+	if len(requestData.Queries) == 0 {
+		return sender.Send(&backend.CallResourceResponse{
+			Status: http.StatusBadRequest,
+			Body:   []byte(`{"error": "No queries provided"}`),
 		})
 	}
 
@@ -206,23 +213,31 @@ func (d *Datasource) handleDownloadLogs(req *backend.CallResourceRequest, sender
 	for fileName, logs := range logsByFile {
 		file, err := zipWriter.Create(fileName + ".log")
 		if err != nil {
-			return fmt.Errorf("failed to create zip entry for %s: %w", fileName, err)
+			return sender.Send(&backend.CallResourceResponse{
+				Status: http.StatusInternalServerError,
+				Body:   []byte(fmt.Sprintf(`{"error": "Failed to create zip entry for %s: %s"}`, fileName, err)),
+			})
 		}
 		_, err = file.Write([]byte(strings.Join(logs, "\n")))
 		if err != nil {
-			return fmt.Errorf("failed to write logs to zip file: %w", err)
+			return sender.Send(&backend.CallResourceResponse{
+				Status: http.StatusInternalServerError,
+				Body:   []byte(fmt.Sprintf(`{"error": "Failed to write logs to zip for %s: %s"}`, fileName, err)),
+			})
 		}
 	}
 
 	if err := zipWriter.Close(); err != nil {
-		return fmt.Errorf("failed to close zip writer: %w", err)
+		return sender.Send(&backend.CallResourceResponse{
+			Status: http.StatusInternalServerError,
+			Body:   []byte(fmt.Sprintf(`{"error": "Failed to close zip writer: %s"}`, err)),
+		})
 	}
 
-	response := &backend.CallResourceResponse{
+	return sender.Send(&backend.CallResourceResponse{
 		Status: http.StatusOK,
 		Body:   zipBuffer.Bytes(),
-	}
-	return sender.Send(response)
+	})
 }
 
 func (d *Datasource) fetchLogsByFile(queryText string, start, end int64) (map[string][]string, error) {
@@ -233,7 +248,7 @@ func (d *Datasource) fetchLogsByFile(queryText string, start, end int64) (map[st
 		// Формируем URL запроса
 		url := fmt.Sprintf(
 			d.path+"/loki/api/v1/query_range?query=%s&start=%d&end=%d&limit=5000&direction=forward",
-			queryText, nextStart, end,
+			url.QueryEscape(queryText), nextStart, end,
 		)
 
 		// Логируем запрос
@@ -414,74 +429,6 @@ func (d *Datasource) handleSeriesRequest(req *backend.CallResourceRequest, sende
 	}
 
 	log.DefaultLogger.Debug("Successfully fetched series", "body", string(body))
-
-	return sender.Send(&backend.CallResourceResponse{
-		Status: http.StatusOK,
-		Body:   body,
-	})
-}
-
-func (d *Datasource) fetchLabels(sender backend.CallResourceResponseSender) error {
-	url := strings.TrimSuffix(d.path, "/") + "/loki/api/v1/labels"
-	resp, err := d.httpClient.Get(url)
-	if err != nil {
-		log.DefaultLogger.Error("Failed to fetch labels", "error", err, "url", url)
-		return sender.Send(&backend.CallResourceResponse{
-			Status: http.StatusInternalServerError,
-			Body:   []byte(fmt.Sprintf(`{"error": "Failed to fetch labels: %s"}`, err)),
-		})
-	}
-	defer resp.Body.Close()
-
-	body, err := ioutil.ReadAll(resp.Body)
-	if err != nil {
-		return sender.Send(&backend.CallResourceResponse{
-			Status: http.StatusInternalServerError,
-			Body:   []byte(fmt.Sprintf(`{"error": "Failed to read labels response: %s"}`, err)),
-		})
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		log.DefaultLogger.Error("Unexpected status code", "status", resp.StatusCode, "body", string(body))
-		return sender.Send(&backend.CallResourceResponse{
-			Status: resp.StatusCode,
-			Body:   body,
-		})
-	}
-
-	return sender.Send(&backend.CallResourceResponse{
-		Status: http.StatusOK,
-		Body:   body,
-	})
-}
-
-func (d *Datasource) fetchLabelValues(label string, sender backend.CallResourceResponseSender) error {
-	url := fmt.Sprintf("%s/loki/api/v1/label/%s/values", strings.TrimSuffix(d.path, "/"), url.QueryEscape(label))
-	resp, err := d.httpClient.Get(url)
-	if err != nil {
-		log.DefaultLogger.Error("Failed to fetch label values", "error", err, "url", url)
-		return sender.Send(&backend.CallResourceResponse{
-			Status: http.StatusInternalServerError,
-			Body:   []byte(fmt.Sprintf(`{"error": "Failed to fetch label values: %s"}`, err)),
-		})
-	}
-	defer resp.Body.Close()
-
-	body, err := ioutil.ReadAll(resp.Body)
-	if err != nil {
-		return sender.Send(&backend.CallResourceResponse{
-			Status: http.StatusInternalServerError,
-			Body:   []byte(fmt.Sprintf(`{"error": "Failed to read label values response: %s"}`, err)),
-		})
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		log.DefaultLogger.Error("Unexpected status code", "status", resp.StatusCode, "body", string(body))
-		return sender.Send(&backend.CallResourceResponse{
-			Status: resp.StatusCode,
-			Body:   body,
-		})
-	}
 
 	return sender.Send(&backend.CallResourceResponse{
 		Status: http.StatusOK,
