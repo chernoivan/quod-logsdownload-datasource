@@ -15,7 +15,7 @@ export function QueryEditor({ query, datasource, onChange, onRunQuery, range }: 
 
   const { queryText } = query;
 
-  // Загрузка списка jobs
+  //jobs
   useEffect(() => {
     if (!range) return;
 
@@ -31,7 +31,7 @@ export function QueryEditor({ query, datasource, onChange, onRunQuery, range }: 
       });
   }, [datasource, range]);
 
-  // Загрузка filenames для выбранного job
+  // filenames for job
   useEffect(() => {
     if (selectedJob?.value && range) {
       const start = range.from.valueOf() * 1e6;
@@ -60,7 +60,6 @@ export function QueryEditor({ query, datasource, onChange, onRunQuery, range }: 
 const onFilenamesChange = (items: Array<SelectableValue<string>>) => {
   setSelectedFilenames(items);
 
-  // Формируем строку с файлами в формате регулярного выражения
   const filenamesRegex = items.map((item) => item.value).join('|');
   if (selectedJob?.value) {
     const newQueryText = `{job="${selectedJob.value}", filename=~"${filenamesRegex}"}`;
@@ -95,9 +94,8 @@ const onFilenamesChange = (items: Array<SelectableValue<string>>) => {
       );
 
       const job = selectedJob?.value || 'unknown';
-      const filenamesList = selectedFilenames.map((f) => f.value).join('_') || 'unknown';
       const date = new Date().toISOString().split('T')[0];
-      const zipFileName = `${job}_${filenamesList}_${date}.zip`;
+      const zipFileName = `${job}_${date}.zip`;
 
       const url = window.URL.createObjectURL(response);
       const link = document.createElement('a');
@@ -151,6 +149,15 @@ const onFilenamesChange = (items: Array<SelectableValue<string>>) => {
         variant="secondary"
         onClick={handleDownloadLogs}
         disabled={downloadInProgress}
+        style={{ 
+          width: '200px', 
+          maxWidth: '200px', 
+          minWidth: '200px', 
+          textAlign: 'center', 
+          display: 'flex', 
+          justifyContent: 'center', 
+          alignItems: 'center' 
+        }}
       >
         {downloadInProgress ? 'Downloading...' : 'Download Logs'}
       </Button>

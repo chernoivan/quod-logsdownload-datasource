@@ -73,8 +73,21 @@ func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataReques
 			kv := strings.SplitN(part, "=", 2)
 			if len(kv) == 2 {
 				key := strings.TrimSpace(kv[0])
-				value := strings.Trim(kv[1], "\"")
-				parsedQuery[key] = value
+				valueRaw := strings.TrimSpace(kv[1])
+
+				var value string
+				// We will try to remove outer quotes, if any
+				if unq, err := strconv.Unquote(valueRaw); err == nil {
+					value = unq
+				} else {
+					value = valueRaw
+				}
+
+				if strings.HasSuffix(key, "~") { // for the ~ operator - regular expression, values ​​are not in quotes
+					parsedQuery[strings.TrimSuffix(key, "~")] = "~" + value
+				} else {
+					parsedQuery[key] = value
+				}
 			} else {
 				log.DefaultLogger.Warn("Invalid query part", "part", part)
 			}
@@ -82,10 +95,18 @@ func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataReques
 
 		queryConditions := []string{}
 		for key, value := range parsedQuery {
-			queryConditions = append(queryConditions, fmt.Sprintf("%s=\"%s\"", key, value))
+			if strings.HasPrefix(value, "~") {
+				// Regular expression operator, leave without quotes
+				queryConditions = append(queryConditions, fmt.Sprintf("%s=%s", key, value))
+			} else {
+				// Escape the string value via strconv.Quote to insert it correctly into LogQL
+				quotedValue := strconv.Quote(value)
+				queryConditions = append(queryConditions, fmt.Sprintf("%s=%s", key, quotedValue))
+			}
 		}
 		queryString := fmt.Sprintf("{%s}", strings.Join(queryConditions, ","))
-		log.DefaultLogger.Debug("Generated LogQL query string", "queryString", queryString)
+		escapedQuery := url.QueryEscape(queryString)
+		log.DefaultLogger.Debug("Generated LogQL query string", "queryString", escapedQuery)
 
 		timeRange := query.TimeRange
 		startTime := timeRange.From.UnixNano()
@@ -96,7 +117,7 @@ func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataReques
 		}
 
 		lokiPath := d.path
-		url := fmt.Sprintf("%s/loki/api/v1/query_range?query=%s&start=%d&end=%d", lokiPath, queryString, startTime, endTime)
+		url := fmt.Sprintf("%s/loki/api/v1/query_range?query=%s&start=%d&end=%d", lokiPath, escapedQuery, startTime, endTime)
 		httpReq, err := http.NewRequest("GET", url, nil)
 
 		log.DefaultLogger.Debug("Request URL", "url", url)
@@ -245,13 +266,13 @@ func (d *Datasource) fetchLogsByFile(queryText string, start, end int64) (map[st
 	var nextStart int64 = start
 
 	for {
-		// Формируем URL запроса
+		// Forming the request URL
 		url := fmt.Sprintf(
 			d.path+"/loki/api/v1/query_range?query=%s&start=%d&end=%d&limit=5000&direction=forward",
 			url.QueryEscape(queryText), nextStart, end,
 		)
 
-		// Логируем запрос
+		// Log the request
 		log.DefaultLogger.Info("Sending request to Loki",
 			"query", queryText,
 			"start", nextStart,
@@ -259,7 +280,7 @@ func (d *Datasource) fetchLogsByFile(queryText string, start, end int64) (map[st
 			"url", url,
 		)
 
-		// Выполняем запрос
+		// Execute the request
 		resp, err := d.httpClient.Get(url)
 		if err != nil {
 			log.DefaultLogger.Error("Failed to fetch logs", "error", err)
@@ -267,7 +288,7 @@ func (d *Datasource) fetchLogsByFile(queryText string, start, end int64) (map[st
 		}
 		defer resp.Body.Close()
 
-		// Проверяем статус ответа
+		// Check the response status
 		if resp.StatusCode != http.StatusOK {
 			body, _ := ioutil.ReadAll(resp.Body)
 			log.DefaultLogger.Error("Unexpected status code",
@@ -277,17 +298,17 @@ func (d *Datasource) fetchLogsByFile(queryText string, start, end int64) (map[st
 			return nil, fmt.Errorf("unexpected status code: %d, body: %s", resp.StatusCode, body)
 		}
 
-		// Читаем тело ответа
+		// Read the response body
 		body, err := ioutil.ReadAll(resp.Body)
 		if err != nil {
 			log.DefaultLogger.Error("Failed to read response body", "error", err)
 			return nil, fmt.Errorf("failed to read response body: %w", err)
 		}
 
-		// Логируем тело ответа (для диагностики можно закомментировать после отладки)
+		// Log the response body (for diagnostics, you can comment it out after debugging)
 		log.DefaultLogger.Debug("Loki response body", "body", string(body))
 
-		// Парсим JSON ответа
+		// Parse the JSON response
 		var lokiResp LokiResponse
 		if err := json.Unmarshal(body, &lokiResp); err != nil {
 			log.DefaultLogger.Error("Failed to unmarshal response", "error", err)
@@ -296,12 +317,11 @@ func (d *Datasource) fetchLogsByFile(queryText string, start, end int64) (map[st
 
 		hasNewLogs := false
 		for _, result := range lokiResp.Data.Result {
-			fileName := result.Stream["filename"] // Имя файла
+			fileName := result.Stream["filename"]
 			for _, value := range result.Values {
 				logsByFile[fileName] = append(logsByFile[fileName], value[1])
 				newStart, _ := strconv.ParseInt(value[0], 10, 64)
 
-				// Обновляем nextStart
 				if newStart >= nextStart {
 					nextStart = newStart + 1
 					hasNewLogs = true
@@ -309,20 +329,20 @@ func (d *Datasource) fetchLogsByFile(queryText string, start, end int64) (map[st
 			}
 		}
 
-		// Логируем количество строк в ответе
+		// Log the number of lines in the response
 		log.DefaultLogger.Info("Processed response",
 			"result_count", len(lokiResp.Data.Result),
 			"next_start", nextStart,
 		)
 
-		// Условие завершения цикла
+		// Condition for loop termination
 		if !hasNewLogs || len(lokiResp.Data.Result) == 0 {
 			log.DefaultLogger.Info("No new logs or result empty, stopping", "hasNewLogs", hasNewLogs)
 			break
 		}
 	}
 
-	// Логируем общее количество обработанных строк
+	// Log the total number of rows processed
 	log.DefaultLogger.Info("Fetch completed", "total_files", len(logsByFile))
 	return logsByFile, nil
 }
@@ -333,7 +353,7 @@ func (d *Datasource) handleLabelRequest(req *backend.CallResourceRequest, sender
 	parts := strings.Split(strings.Trim(req.Path, "/"), "/")
 	baseURL := strings.TrimSuffix(d.path, "/")
 
-	// Парсим строку req.URL как URL чтобы достать query-параметры
+	// Parse the req.URL string as a URL to get the query parameters
 	parsedURL, err := url.Parse(req.URL)
 	if err != nil {
 		log.DefaultLogger.Warn("Failed to parse req.URL", "error", err)
@@ -385,7 +405,7 @@ func (d *Datasource) handleLabelRequest(req *backend.CallResourceRequest, sender
 func (d *Datasource) handleSeriesRequest(req *backend.CallResourceRequest, sender backend.CallResourceResponseSender) error {
 	log.DefaultLogger.Debug("Handling series request", "path", req.Path)
 
-	// Парсим query-параметры из URL
+	// Parse query parameters from URL
 	parsedURL, err := url.Parse(req.URL)
 	if err != nil {
 		log.DefaultLogger.Error("Failed to parse request URL", "error", err)
@@ -396,11 +416,11 @@ func (d *Datasource) handleSeriesRequest(req *backend.CallResourceRequest, sende
 	}
 	query := parsedURL.RawQuery
 
-	// Формируем URL для Loki
+	// Generate URL for Loki
 	seriesURL := fmt.Sprintf("%s/loki/api/v1/series?%s", strings.TrimSuffix(d.path, "/"), query)
 	log.DefaultLogger.Debug("Series request URL", "url", seriesURL)
 
-	// Выполняем запрос к Loki
+	// Perform a request to Loki
 	resp, err := d.httpClient.Get(seriesURL)
 	if err != nil {
 		log.DefaultLogger.Error("Failed to fetch series from Loki", "error", err)
