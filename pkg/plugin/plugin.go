@@ -232,7 +232,7 @@ func (d *Datasource) handleDownloadLogs(req *backend.CallResourceRequest, sender
 	zipWriter := zip.NewWriter(zipBuffer)
 
 	for fileName, logs := range logsByFile {
-		file, err := zipWriter.Create(fileName + ".log")
+		file, err := zipWriter.Create(fileName)
 		if err != nil {
 			return sender.Send(&backend.CallResourceResponse{
 				Status: http.StatusInternalServerError,
